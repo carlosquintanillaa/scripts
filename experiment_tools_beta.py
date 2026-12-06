@@ -236,3 +236,117 @@ def compare_policies_multi(rule_A, rule_B, preds, Y, T, p, clip=0.01):
         "t": d.mean() / se,
         "% disagree": np.mean(np.asarray(rule_A) != np.asarray(rule_B)),
     })
+
+
+
+
+# ---------------------------------------------------------------------------
+# Does the CATE model find real heterogeneity?  TOC curve and AUTOC (RATE)
+#
+#     from experiment_tools import toc_curve
+#
+#     toc_curve(model, X_train, T_train, Y_train, X_test, T_test, Y_test)     # one model
+#     toc_curve({"LinearDML": m1, "CausalForest": m2},
+#               X_train, T_train, Y_train, X_test, T_test, Y_test)           # several models
+#
+#     models : fitted EconML model(s), trained on (Y_train, T_train, X_train)
+#     X, T, Y: train = sample the models were fitted on; test = evaluation sample
+#
+# Requires econml (pip install econml). Assumes a randomized experiment.
+# ---------------------------------------------------------------------------
+
+
+def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
+              n_boot=200, treatment=1, outcome_model=None, seed=42,
+              title="TOC curve in the test sample", name=None):
+    """
+    TOC curve and AUTOC (RATE) for one or several fitted CATE models.
+
+    Each model ranks the test customers from highest to lowest predicted effect.
+    For each share q, the TOC curve shows how much larger the effect is among
+    the top q% of customers than among all customers:
+        TOC(q) = average effect in the top q%  -  average effect of everyone.
+      - High at the start and falling toward 0: the model's ranking works.
+      - Flat near 0: the ranking is no better than random; targeting adds nothing.
+    AUTOC is the area under the curve. AUTOC > 0 with p-value < 0.05 means
+    there is real heterogeneity and the model captures it.
+
+    Effects in the test sample are estimated with doubly robust (AIPW) scores,
+    so the true effect of each customer is not needed. The TOC checks whether
+    the ORDER is right, not whether the predicted effect SIZES are right, nor
+    how many customers it pays to treat (that is the policy value).
+
+    models        : a fitted EconML model, or a dict {"name": model} to compare several
+    X_train, T_train, Y_train : data the models were fitted on. Used to set the
+                    ranking cut-offs and to fit the outcome model.
+    X_test, T_test, Y_test    : evaluation sample (same X columns, same order)
+    n_boot        : bootstrap repetitions for the confidence band
+                    (default 200; use 1000 for final results)
+    treatment     : value of T compared against control (default 1)
+    outcome_model : sklearn regressor that predicts Y from X and T
+                    (default GradientBoostingRegressor)
+    seed          : for reproducible results
+    title         : plot title
+    name          : label for the model in the table and legend (single model only)
+
+    Returns a DataFrame with AUTOC, standard error and p-value for each model.
+    Assumes a randomized experiment (same treatment probability for everyone).
+    """
+    from econml.validate import DRTester
+    from sklearn.dummy import DummyClassifier
+    from sklearn.ensemble import GradientBoostingRegressor
+
+    # 0. Accept a single model as well as a dict of models
+    if not isinstance(models, dict):
+        models = {name or "Model": models}
+    if outcome_model is None:
+        outcome_model = GradientBoostingRegressor(random_state=seed)
+
+    # Plain arrays, so DataFrames, Series or lists all work
+    X_tr, X_te = np.asarray(X_train, dtype=float), np.asarray(X_test, dtype=float)
+    T_tr, T_te = np.ravel(T_train), np.ravel(T_test)
+    Y_tr, Y_te = (np.ravel(np.asarray(v, dtype=float)) for v in (Y_train, Y_test))
+
+    # 1. Doubly robust scores in the test sample. Fitted once and shared by
+    #    all models, so every model is judged against the same benchmark.
+    tester = DRTester(
+        model_regression=outcome_model,
+        model_propensity=DummyClassifier(strategy="prior"),   # randomized experiment
+        cate=next(iter(models.values())),
+    ).fit_nuisance(X_te, T_te, Y_te, X_tr, T_tr, Y_tr)       # test sample goes first
+
+    # 2. TOC curve and AUTOC for each model
+    curves, rows = {}, {}
+    for model_name, model in models.items():
+        np.random.seed(seed)
+        tester.cate = model
+        tester.get_cate_preds(X_te, X_tr)                     # this model's predicted effects
+        res = tester.evaluate_uplift(metric="toc", n_bootstrap=n_boot)
+        treated_levels = np.asarray(res.treatments[1:]).tolist()
+        if treatment not in treated_levels:
+            raise ValueError(f"treatment={treatment!r} not found. "
+                             f"Treated values in T: {treated_levels}")
+        k = treated_levels.index(treatment)
+        curves[model_name] = res.curves[treatment]
+        rows[model_name] = {"AUTOC": res.params[k], "se": res.errs[k], "p-value": res.pvals[k]}
+
+    table = pd.DataFrame(rows).T.round(4)
+    print(table)
+    if len(models) > 1:
+        print("\nNote: all models are evaluated on the same customers, so a gap of "
+              "1-2 standard errors between models does not show that one is better.")
+
+    # 3. Plot with 95% confidence bands
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for model_name, curve in curves.items():
+        x, y, err = curve["Percentage treated"], curve["value"], 1.96 * curve["err"]
+        ax.plot(x, y, label=f"{model_name} (AUTOC = {rows[model_name]['AUTOC']:.1f})")
+        ax.fill_between(x, y - err, y + err, alpha=0.15)
+    ax.axhline(0, color="gray", linestyle="--", linewidth=1)   # random ranking
+    ax.set_xlabel("% of customers treated (highest predicted effect first)")
+    ax.set_ylabel("Effect in selected group  average effect")
+    ax.set_title(title)
+    ax.legend()
+    plt.tight_layout()
+    plt.show()
+    return table
