@@ -77,7 +77,7 @@ def balance_by_sample(samples, treatment_col, covariates, treated=1, control=0,
                    label=sample_name, zorder=3)
     ax.axvline(0, color="black", lw=1)
     ax.axvspan(-threshold, threshold, color="lightgray", alpha=0.3,
-               label=f"±{threshold} (balanced)")
+               label=f"Â±{threshold} (balanced)")
     ax.set_yticks(range(len(variables)), variables)
     limit = max(0.3, res["SMD"].abs().max() * 1.2)   # widen the axis if an SMD is large
     ax.set_xlim(-limit, limit)
@@ -87,7 +87,7 @@ def balance_by_sample(samples, treatment_col, covariates, treated=1, control=0,
         ax.legend(loc="center left", bbox_to_anchor=(1, 0.5), frameon=False)
     else:                                       # one sample: no legend, explain the band in the label
         ax.set_xlabel(f"Standardized mean difference (treatment  control); "
-                      f"gray band = ±{threshold}")
+                      f"gray band = Â±{threshold}")
     plt.tight_layout()
     plt.show()
     return res
