@@ -77,17 +77,17 @@ def balance_by_sample(samples, treatment_col, covariates, treated=1, control=0,
                    label=sample_name, zorder=3)
     ax.axvline(0, color="black", lw=1)
     ax.axvspan(-threshold, threshold, color="lightgray", alpha=0.3,
-               label=f"±{threshold} (balanced)")
+               label=f"+/-{threshold} (balanced)")
     ax.set_yticks(range(len(variables)), variables)
     limit = max(0.3, res["SMD"].abs().max() * 1.2)   # widen the axis if an SMD is large
     ax.set_xlim(-limit, limit)
     ax.set_title(title)
     if n > 1:                                   # several samples: legend identifies them
-        ax.set_xlabel("Standardized mean difference (treatment  control)")
+        ax.set_xlabel("Standardized mean difference (treatment - control)")
         ax.legend(loc="center left", bbox_to_anchor=(1, 0.5), frameon=False)
     else:                                       # one sample: no legend, explain the band in the label
-        ax.set_xlabel(f"Standardized mean difference (treatment  control); "
-                      f"gray band = ±{threshold}")
+        ax.set_xlabel(f"Standardized mean difference (treatment - control); "
+                      f"gray band = +/-{threshold}")
     plt.tight_layout()
     plt.show()
     return res
@@ -248,6 +248,7 @@ def compare_policies_multi(rule_A, rule_B, preds, Y, T, p, clip=0.01):
 #     toc_curve(model, X_train, T_train, Y_train, X_test, T_test, Y_test)     # one model
 #     toc_curve({"LinearDML": m1, "CausalForest": m2},
 #               X_train, T_train, Y_train, X_test, T_test, Y_test)           # several models
+#     toc_curve(..., show_table=True)                                         # plot + table
 #
 #     models : fitted EconML model(s), trained on (Y_train, T_train, X_train)
 #     X, T, Y: train = sample the models were fitted on; test = evaluation sample
@@ -258,7 +259,8 @@ def compare_policies_multi(rule_A, rule_B, preds, Y, T, p, clip=0.01):
 
 def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
               n_boot=200, treatment=1, outcome_model=None, seed=42,
-              title="TOC curve in the test sample", name=None):
+              title="TOC curve in the test sample", name=None,
+              show_table=False):
     """
     TOC curve and AUTOC (RATE) for one or several fitted CATE models.
 
@@ -288,8 +290,9 @@ def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
     seed          : for reproducible results
     title         : plot title
     name          : label for the model in the table and legend (single model only)
-
-    Returns a DataFrame with AUTOC, standard error and p-value for each model.
+    show_table    : False (default) = only the plot.
+                    True = also show and return a table with AUTOC, standard error
+                    and p-value for each model.
     Assumes a randomized experiment (same treatment probability for everyone).
     """
     from econml.validate import DRTester
@@ -331,10 +334,6 @@ def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
         rows[model_name] = {"AUTOC": res.params[k], "se": res.errs[k], "p-value": res.pvals[k]}
 
     table = pd.DataFrame(rows).T.round(4)
-    print(table)
-    if len(models) > 1:
-        print("\nNote: all models are evaluated on the same customers, so a gap of "
-              "1-2 standard errors between models does not show that one is better.")
 
     # 3. Plot with 95% confidence bands
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -344,9 +343,132 @@ def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
         ax.fill_between(x, y - err, y + err, alpha=0.15)
     ax.axhline(0, color="gray", linestyle="--", linewidth=1)   # random ranking
     ax.set_xlabel("% of customers treated (highest predicted effect first)")
-    ax.set_ylabel("Effect in selected group  average effect")
+    ax.set_ylabel("Effect in selected group - average effect")
     ax.set_title(title)
     ax.legend()
     plt.tight_layout()
     plt.show()
-    return table
+
+    # 4. Table only if asked for
+    if show_table:
+        if len(models) > 1:
+            print("Note: all models are evaluated on the same customers, so a gap of "
+                  "1-2 standard errors between models does not show that one is better.")
+        return table
+
+
+# ---------------------------------------------------------------------------
+# Are the predicted effects the right SIZE?  GATE calibration plot
+#
+#     from experiment_tools import gate_plot
+#
+#     gate_plot(model, X_train, T_train, Y_train, X_test, T_test, Y_test)      # one model
+#     gate_plot({"LinearDML": m1, "CausalForest": m2},
+#               X_train, T_train, Y_train, X_test, T_test, Y_test, n_groups=5) # several models
+#     gate_plot(..., show_table=True)                                         # plot + table
+#
+# Requires econml (pip install econml). Assumes a randomized experiment.
+# ---------------------------------------------------------------------------
+
+
+def gate_plot(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
+              n_groups=4, treatment=1, outcome_model=None, seed=42,
+              title="GATE calibration in the test sample", name=None,
+              show_table=False):
+    """
+    Group average treatment effects (GATE) for one or several fitted CATE models.
+
+    Each model ranks the customers by predicted effect and splits them into
+    n_groups groups of equal size (e.g. 4 = quartiles). For each group the plot shows:
+        x = average PREDICTED effect in the group (what the model says)
+        y = average OBSERVED effect in the group (estimated in the test sample),
+            with its 95% confidence interval
+      - Points on the dashed 45-degree line: the predicted effect sizes are right.
+      - Points rising from left to right: the model separates low- and high-effect customers.
+      - Points flat at the same height: the groups have the same effect; the model
+        found no real differences between customers.
+
+    Observed effects are estimated with doubly robust (AIPW) scores, so the true
+    effect of each customer is not needed.
+
+    models        : a fitted EconML model, or a dict {"name": model} to compare several
+    X_train, T_train, Y_train : data the models were fitted on. Used to set the
+                    group cut-offs and to fit the outcome model.
+    X_test, T_test, Y_test    : evaluation sample (same X columns, same order)
+    n_groups      : number of groups (default 4 = quartiles; 5 = quintiles)
+    treatment     : value of T compared against control (default 1)
+    outcome_model : sklearn regressor that predicts Y from X and T
+                    (default GradientBoostingRegressor)
+    seed          : for reproducible results
+    title         : plot title
+    name          : label for the model in the table and plot (single model only)
+    show_table    : False (default) = only the plot.
+                    True = also show and return a table with the predicted and
+                    observed effect of every group.
+    Assumes a randomized experiment (same treatment probability for everyone).
+    """
+    from econml.validate import DRTester
+    from sklearn.dummy import DummyClassifier
+    from sklearn.ensemble import GradientBoostingRegressor
+
+    # 0. Accept a single model as well as a dict of models
+    if not isinstance(models, dict):
+        models = {name or "Model": models}
+    if outcome_model is None:
+        outcome_model = GradientBoostingRegressor(random_state=seed)
+
+    # Plain arrays, so DataFrames, Series or lists all work
+    X_tr, X_te = np.asarray(X_train, dtype=float), np.asarray(X_test, dtype=float)
+    T_tr, T_te = np.ravel(T_train), np.ravel(T_test)
+    Y_tr, Y_te = (np.ravel(np.asarray(v, dtype=float)) for v in (Y_train, Y_test))
+
+    # 1. Doubly robust scores in the test sample. Fitted once and shared by
+    #    all models, so every model is judged against the same benchmark.
+    tester = DRTester(
+        model_regression=outcome_model,
+        model_propensity=DummyClassifier(strategy="prior"),   # randomized experiment
+        cate=next(iter(models.values())),
+    ).fit_nuisance(X_te, T_te, Y_te, X_tr, T_tr, Y_tr)       # test sample goes first
+
+    # 2. Predicted and observed effect of every group, for each model
+    treated_levels = np.asarray(tester.treatments[1:]).tolist()
+    if treatment not in treated_levels:
+        raise ValueError(f"treatment={treatment!r} not found. "
+                         f"Treated values in T: {treated_levels}")
+    tables = []
+    for model_name, model in models.items():
+        tester.cate = model
+        tester.get_cate_preds(X_te, X_tr)                     # this model's predicted effects
+        res = tester.evaluate_cal(n_groups=n_groups)
+        g = res.plot_data_dict[treatment]
+        tables.append(pd.DataFrame({
+            "Model": model_name,
+            "Group": g["ind"] + 1,                            # 1 = lowest predicted effect
+            "Predicted": g["g_cate"],
+            "GATE": g["gate"],
+            "se": g["se_gate"],
+            "CI 2.5%": g["gate"] - 1.96 * g["se_gate"],
+            "CI 97.5%": g["gate"] + 1.96 * g["se_gate"],
+        }))
+    table = pd.concat(tables, ignore_index=True)
+
+    # 3. Plot: one panel per model, same scale in all panels
+    lo = min(table["Predicted"].min(), table["CI 2.5%"].min())
+    hi = max(table["Predicted"].max(), table["CI 97.5%"].max())
+    fig, axes = plt.subplots(1, len(models), figsize=(5 * len(models), 5),
+                             sharex=True, sharey=True, squeeze=False)
+    for ax, (model_name, part) in zip(axes[0], table.groupby("Model", sort=False)):
+        ax.errorbar(part["Predicted"], part["GATE"], yerr=1.96 * part["se"],
+                    fmt="o", capsize=4)
+        ax.plot([lo, hi], [lo, hi], "--", color="gray")       # 45-degree line: prediction = observed
+        ax.axhline(0, color="black", linewidth=0.5)           # no effect
+        ax.set_title(model_name)
+        ax.set_xlabel("Predicted effect (group average)")
+    axes[0][0].set_ylabel("Observed effect (GATE, 95% CI)")
+    fig.suptitle(title)
+    plt.tight_layout()
+    plt.show()
+
+    # 4. Table only if asked for
+    if show_table:
+        return table.round(4)
