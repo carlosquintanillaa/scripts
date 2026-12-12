@@ -240,6 +240,12 @@ def compare_policies_multi(rule_A, rule_B, preds, Y, T, p, clip=0.01):
 
 
 
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.dummy import DummyClassifier
+
+
 # ---------------------------------------------------------------------------
 # Does the CATE model find real heterogeneity?  TOC curve and AUTOC (RATE)
 #
@@ -249,17 +255,20 @@ def compare_policies_multi(rule_A, rule_B, preds, Y, T, p, clip=0.01):
 #     toc_curve({"LinearDML": m1, "CausalForest": m2},
 #               X_train, T_train, Y_train, X_test, T_test, Y_test)           # several models
 #     toc_curve(..., show_table=True)                                         # plot + table
+#     toc_curve(..., propensity_score=LogisticRegression(max_iter=1000))      # observational data
 #
 #     models : fitted EconML model(s), trained on (Y_train, T_train, X_train)
 #     X, T, Y: train = sample the models were fitted on; test = evaluation sample
 #
-# Requires econml (pip install econml). Assumes a randomized experiment.
+# Requires econml (pip install econml).
+# Default assumes a randomized experiment; pass propensity_score otherwise.
 # ---------------------------------------------------------------------------
 
 
 def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
-              n_boot=200, treatment=1, outcome_model=None, seed=42,
-              title="TOC curve in the test sample", name=None,
+              n_boot=200, treatment=1, outcome_model=None,
+              propensity_score=DummyClassifier(),
+              seed=42, title="TOC curve in the test sample", name=None,
               show_table=False):
     """
     TOC curve and AUTOC (RATE) for one or several fitted CATE models.
@@ -280,23 +289,33 @@ def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
 
     models        : a fitted EconML model, or a dict {"name": model} to compare several
     X_train, T_train, Y_train : data the models were fitted on. Used to set the
-                    ranking cut-offs and to fit the outcome model.
+                    ranking cut-offs and to fit the nuisance models.
     X_test, T_test, Y_test    : evaluation sample (same X columns, same order)
     n_boot        : bootstrap repetitions for the confidence band
                     (default 200; use 1000 for final results)
     treatment     : value of T compared against control (default 1)
     outcome_model : sklearn regressor that predicts Y from X and T
                     (default GradientBoostingRegressor)
+    propensity_score : sklearn classifier with predict_proba that predicts T from X
+                    (default DummyClassifier() = the share treated,
+                    the same for everyone, which is right for a randomized
+                    experiment). For observational data or stratified
+                    randomization, pass e.g. LogisticRegression(max_iter=1000)
+                    or GradientBoostingClassifier().
     seed          : for reproducible results
     title         : plot title
     name          : label for the model in the table and legend (single model only)
     show_table    : False (default) = only the plot.
                     True = also show and return a table with AUTOC, standard error
                     and p-value for each model.
-    Assumes a randomized experiment (same treatment probability for everyone).
+
+    With an estimated propensity score the results are valid only if X contains
+    every variable that affects both treatment and outcome (no hidden
+    confounders), and every customer had a real chance of either treatment
+    (overlap). Propensities near 0 or 1 make the AIPW scores, and so the
+    curve and its bands, very noisy.
     """
     from econml.validate import DRTester
-    from sklearn.dummy import DummyClassifier
     from sklearn.ensemble import GradientBoostingRegressor
 
     # 0. Accept a single model as well as a dict of models
@@ -314,7 +333,7 @@ def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
     #    all models, so every model is judged against the same benchmark.
     tester = DRTester(
         model_regression=outcome_model,
-        model_propensity=DummyClassifier(strategy="prior"),   # randomized experiment
+        model_propensity=propensity_score,          # DummyClassifier = randomized experiment
         cate=next(iter(models.values())),
     ).fit_nuisance(X_te, T_te, Y_te, X_tr, T_tr, Y_tr)       # test sample goes first
 
@@ -366,14 +385,17 @@ def toc_curve(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
 #     gate_plot({"LinearDML": m1, "CausalForest": m2},
 #               X_train, T_train, Y_train, X_test, T_test, Y_test, n_groups=5) # several models
 #     gate_plot(..., show_table=True)                                         # plot + table
+#     gate_plot(..., propensity_score=LogisticRegression(max_iter=1000))      # observational data
 #
-# Requires econml (pip install econml). Assumes a randomized experiment.
+# Requires econml (pip install econml).
+# Default assumes a randomized experiment; pass propensity_score otherwise.
 # ---------------------------------------------------------------------------
 
 
 def gate_plot(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
-              n_groups=4, treatment=1, outcome_model=None, seed=42,
-              title="GATE calibration in the test sample", name=None,
+              n_groups=4, treatment=1, outcome_model=None,
+              propensity_score=DummyClassifier(),
+              seed=42, title="GATE calibration in the test sample", name=None,
               show_table=False):
     """
     Group average treatment effects (GATE) for one or several fitted CATE models.
@@ -393,22 +415,32 @@ def gate_plot(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
 
     models        : a fitted EconML model, or a dict {"name": model} to compare several
     X_train, T_train, Y_train : data the models were fitted on. Used to set the
-                    group cut-offs and to fit the outcome model.
+                    group cut-offs and to fit the nuisance models.
     X_test, T_test, Y_test    : evaluation sample (same X columns, same order)
     n_groups      : number of groups (default 4 = quartiles; 5 = quintiles)
     treatment     : value of T compared against control (default 1)
     outcome_model : sklearn regressor that predicts Y from X and T
                     (default GradientBoostingRegressor)
+    propensity_score : sklearn classifier with predict_proba that predicts T from X
+                    (default DummyClassifier() = the share treated,
+                    the same for everyone, which is right for a randomized
+                    experiment). For observational data or stratified
+                    randomization, pass e.g. LogisticRegression(max_iter=1000)
+                    or GradientBoostingClassifier().
     seed          : for reproducible results
     title         : plot title
     name          : label for the model in the table and plot (single model only)
     show_table    : False (default) = only the plot.
                     True = also show and return a table with the predicted and
                     observed effect of every group.
-    Assumes a randomized experiment (same treatment probability for everyone).
+
+    With an estimated propensity score the results are valid only if X contains
+    every variable that affects both treatment and outcome (no hidden
+    confounders), and every customer had a real chance of either treatment
+    (overlap). Propensities near 0 or 1 make the AIPW scores, and so the
+    GATEs and their intervals, very noisy.
     """
     from econml.validate import DRTester
-    from sklearn.dummy import DummyClassifier
     from sklearn.ensemble import GradientBoostingRegressor
 
     # 0. Accept a single model as well as a dict of models
@@ -426,7 +458,7 @@ def gate_plot(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
     #    all models, so every model is judged against the same benchmark.
     tester = DRTester(
         model_regression=outcome_model,
-        model_propensity=DummyClassifier(strategy="prior"),   # randomized experiment
+        model_propensity=propensity_score,          # DummyClassifier = randomized experiment
         cate=next(iter(models.values())),
     ).fit_nuisance(X_te, T_te, Y_te, X_tr, T_tr, Y_tr)       # test sample goes first
 
