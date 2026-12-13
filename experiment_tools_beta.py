@@ -504,3 +504,167 @@ def gate_plot(models, X_train, T_train, Y_train, X_test, T_test, Y_test,
     # 4. Table only if asked for
     if show_table:
         return table.round(4)
+        
+        
+        
+        
+def cate_summary(model, feature_names=None, decimals=3):
+    """
+    Display a formatted summary of a fitted EconML estimator.
+
+    LinearDML, SparseLinearDML:
+        Coefficients, statistical inference and CATE equation.
+
+    CausalForestDML, NonParamDML:
+        Variable importance.
+
+    Usage:
+        cate_summary(est1)
+        cate_summary(est2)
+        cate_summary(est3)
+        cate_summary(est4)
+        cate_summary(est1, X_train.columns)
+    """
+
+    import pandas as pd
+    from IPython.display import display, Math
+    from econml.dml import (
+        LinearDML, SparseLinearDML,
+        CausalForestDML, NonParamDML
+    )
+
+    # Identify estimator
+    nombre = type(model).__name__
+
+    if not isinstance(model, (
+        LinearDML, SparseLinearDML,
+        CausalForestDML, NonParamDML
+    )):
+        raise TypeError(
+            f"El modelo {nombre} no es compatible con cate_summary(). "
+            "Utilice LinearDML, SparseLinearDML, "
+            "CausalForestDML o NonParamDML."
+        )
+
+    # Variable names
+    if feature_names is None:
+        feature_names = model.cate_feature_names()
+
+    # Common formatting
+    estilos = [
+        {
+            "selector": "caption",
+            "props": "font-size:18px; font-weight:bold; padding:12px"
+        },
+        {
+            "selector": "thead th",
+            "props": "background-color:#17365D; color:white; padding:8px"
+        },
+        {
+            "selector": "tbody th",
+            "props": "text-align:left; padding:8px"
+        },
+        {
+            "selector": "td",
+            "props": "text-align:right; padding:8px 14px"
+        }
+    ]
+
+    # ============================================================
+    # 1. LINEAR MODELS
+    # ============================================================
+
+    if isinstance(model, (LinearDML, SparseLinearDML)):
+
+        # Extract coefficients and statistical inference
+        coef = model.coef__inference().summary_frame(decimals=10)
+        intercept = model.intercept__inference().summary_frame(decimals=10)
+
+        if feature_names is not None:
+            coef.index = feature_names
+
+        intercept.index = ["Intercepto"]
+
+        tabla = pd.concat([intercept, coef])
+
+        tabla.columns = [
+            "Coeficiente", "Error Est.", "Z", "P-valor",
+            "IC 95% Inf.", "IC 95% Sup."
+        ]
+
+        # Display coefficient table
+        display(
+            tabla.style
+            .format(f"{{:.{decimals}f}}")
+            .format({
+                "P-valor": lambda p: "<0.001" if p < 0.001 else f"{p:.3f}"
+            })
+            .set_caption(f"Estimación del CATE  {nombre}")
+            .set_table_styles(estilos)
+            .set_properties(
+                subset=["Coeficiente"],
+                **{
+                    "font-weight": "bold",
+                    "background-color": "#E2EFDA",
+                    "color": "#1B4332"
+                }
+            )
+        )
+
+        # Display estimated CATE equation
+        b = tabla["Coeficiente"]
+
+        ecuacion = rf"\hat{{\tau}}(X) = {b.iloc[0]:.{decimals}f}"
+
+        for variable, valor in b.iloc[1:].items():
+            variable = str(variable).replace("_", r"\_")
+            ecuacion += rf" {valor:+.{decimals}f}\,\text{{{variable}}}"
+
+        display(Math(ecuacion))
+
+    # ============================================================
+    # 2. NONLINEAR MODELS
+    # ============================================================
+
+    elif isinstance(model, (CausalForestDML, NonParamDML)):
+
+        # Extract feature importance
+        if isinstance(model, CausalForestDML):
+            importancia = model.feature_importances_
+
+        else:
+            if not hasattr(model.model_final_, "feature_importances_"):
+                raise AttributeError(
+                    "El modelo final de NonParamDML no proporciona "
+                    "importancia de variables."
+                )
+
+            importancia = model.model_final_.feature_importances_
+
+        # Create and sort table
+        tabla = pd.DataFrame(
+            {"Importancia": importancia},
+            index=feature_names
+        ).sort_values("Importancia", ascending=False)
+
+        tabla.index.name = "Variable"
+
+        # Display variable importance table
+        display(
+            tabla.style
+            .format("{:.2%}")
+            .set_caption(f"Importancia de las variables  {nombre}")
+            .set_table_styles(estilos)
+            .bar(
+                subset=["Importancia"],
+                color="#9DC3E6",
+                vmin=0
+            )
+            .set_properties(
+                **{
+                    "min-width": "200px",
+                    "font-weight": "bold",
+                    "color": "#17365D"
+                }
+            )
+        )        
