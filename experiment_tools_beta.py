@@ -599,7 +599,7 @@ def cate_summary(model, feature_names=None, decimals=3):
             .format({
                 "P-valor": lambda p: "<0.001" if p < 0.001 else f"{p:.3f}"
             })
-            .set_caption(f"Estimación del CATE  {nombre}")
+            .set_caption(f"EstimaciÃ³n del CATE  {nombre}")
             .set_table_styles(estilos)
             .set_properties(
                 subset=["Coeficiente"],
