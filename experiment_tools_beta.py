@@ -598,17 +598,19 @@ def cate_summary(model, feature_names=None, decimals=3):
             .format(f"{{:.{decimals}f}}")
             .format({
                 "P-valor": lambda p: "<0.001" if p < 0.001 else f"{p:.3f}"
-            })
+            }, subset=["P-valor"])
             .set_caption(f"Estimaci\u00f3n del CATE - {nombre}")
             .set_table_styles(estilos)
-            .set_properties(
-                subset=["Coeficiente"],
-                **{
-                    "font-weight": "bold",
-                    "background-color": "#E2EFDA",
-                    "color": "#1B4332"
-                }
+            .apply(
+                lambda col: [
+                    "background-color: #FCE0E0; color: #922020" if v < 0 else
+                    "background-color: #E2EFDA; color: #1B4332" if v > 0 else
+                    "background-color: #EEEEEE; color: #333333"
+                    for v in col
+                ],
+                subset=["Coeficiente"]
             )
+            .set_properties(subset=["Coeficiente"], **{"font-weight": "bold"})
         )
 
         # Display estimated CATE equation
