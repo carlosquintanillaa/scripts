@@ -599,7 +599,7 @@ def cate_summary(model, feature_names=None, decimals=3):
             .format({
                 "P-valor": lambda p: "<0.001" if p < 0.001 else f"{p:.3f}"
             })
-            .set_caption(f"Estimación del CATE  {nombre}")
+            .set_caption(f"Estimaci\u00f3n del CATE - {nombre}")
             .set_table_styles(estilos)
             .set_properties(
                 subset=["Coeficiente"],
@@ -653,7 +653,7 @@ def cate_summary(model, feature_names=None, decimals=3):
         display(
             tabla.style
             .format("{:.2%}")
-            .set_caption(f"Importancia de las variables  {nombre}")
+            .set_caption(f"Importancia de las variables - {nombre}")
             .set_table_styles(estilos)
             .bar(
                 subset=["Importancia"],
